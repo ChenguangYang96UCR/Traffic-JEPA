@@ -30,6 +30,18 @@ python scripts/smoke_train.py --steps 20
 pytest
 ```
 
+To verify the complete file-backed training path without downloading a public dataset:
+
+```bash
+python scripts/make_synthetic_dataset.py --output-dir data/synthetic
+python scripts/train.py \
+  --data data/synthetic/traffic.npz \
+  --adjacency data/synthetic/adjacency.npy \
+  --input-channels 0,1 \
+  --target-channel 0 \
+  --output-dir runs/synthetic
+```
+
 ## Using real traffic data
 
 Prepare the following tensors:
@@ -62,6 +74,74 @@ Split the data chronologically into training, validation, and test sets. Compute
 statistics from the training split only. Calendar features may be supplied as input channels, but
 variables that would be unknown at inference time must not leak into the model.
 
+### File format
+
+The training entry point accepts either:
+
+- a `.npy` array with shape `[time, nodes, features]`; or
+- a `.npz` archive containing that array under the `data` key.
+
+The adjacency file must be a `.npy` square matrix or a `.npz` archive with an `adjacency` key.
+Use `--data-key` and `--adjacency-key` for different archive keys. If no adjacency is supplied, the
+trainer uses an identity graph and prints a warning.
+
+Missing observations should be stored as `NaN`. For datasets that use another sentinel, pass, for
+example, `--null-value 0`. Missing history is replaced by the normalized training mean, while
+missing forecast targets are excluded from the loss and metrics.
+
+### Full training command
+
+```bash
+python -u scripts/train.py \
+  --data /path/to/traffic.npz \
+  --data-key data \
+  --adjacency /path/to/adjacency.npy \
+  --input-channels 0,1,2 \
+  --target-channel 0 \
+  --history 24 \
+  --horizon 12 \
+  --latent-dims 64,96,128 \
+  --hierarchy-strides 3,4 \
+  --hierarchy-windows 3,4 \
+  --batch-size 32 \
+  --epochs 100 \
+  --patience 15 \
+  --learning-rate 1e-3 \
+  --device cuda \
+  --amp \
+  --output-dir runs/metr_la
+```
+
+For a background job:
+
+```bash
+mkdir -p runs/metr_la
+nohup python -u scripts/train.py [arguments above] > runs/metr_la/train.log 2>&1 &
+tail -f runs/metr_la/train.log
+```
+
+Use a PyTorch build compatible with the installed NVIDIA driver. `--device auto` falls back to CPU
+when CUDA is unavailable; `--device cuda` fails immediately instead of silently using CPU.
+
+### Outputs and resuming
+
+Each run directory contains:
+
+- `config.json`: CLI, model, loss, split, and normalization configuration
+- `metrics.jsonl`: one training/validation record per epoch
+- `last.pt`: latest model, optimizer, scheduler, and AMP state
+- `best.pt`: checkpoint with the lowest validation MAE
+- `test_metrics.json`: overall and per-horizon MAE, RMSE, and MAPE
+
+Resume an interrupted run with the same model and data arguments:
+
+```bash
+python scripts/train.py [same arguments] --epochs 150 --resume auto
+```
+
+The test set is evaluated only after training stops, using `best.pt`. Validation and test metrics
+are inverse-transformed to the original traffic units.
+
 ## Recommended research path
 
 1. Add a METR-LA data loader, masked MAE, and the standard evaluation protocol.
@@ -70,3 +150,16 @@ variables that would be unknown at inference time must not leak into the model.
 3. Add exact SIGReg, EMA/stop-gradient ablations, and conditioning on known future covariates.
 4. Extend the experiments to PEMS-BAY, PEMS04/08, and LargeST.
 
+```bash
+python -u scripts/train.py \
+  --data data/PEMS-BAY/traffic.npz \
+  --adjacency data/PEMS-BAY/adjacency.npy \
+  --input-channels 0 \
+  --target-channel 0 \
+  --null-value 0 \
+  --history 12 \
+  --horizon 6 \
+  --output-dir runs/pems_bay \
+  --device cuda \
+  --amp
+```
