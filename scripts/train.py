@@ -12,6 +12,8 @@ import numpy as np
 import torch
 
 from traffic_jepa import (
+    PriorAwareTrafficHJEPA,
+    PriorTrafficHJEPAConfig,
     TrafficHJEPA,
     TrafficHJEPAConfig,
     TrafficHJEPALoss,
@@ -82,6 +84,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input-channels", type=channel_tuple)
     parser.add_argument("--target-channel", type=int, default=0)
     parser.add_argument("--null-value", type=null_value, default=float("nan"))
+    parser.add_argument(
+        "--architecture",
+        choices=("baseline", "prior_hjepa"),
+        default="baseline",
+        help="baseline scaffold or ASTPKE-inspired top-down hierarchical model",
+    )
+    parser.add_argument("--calendar-features", action="store_true")
+    parser.add_argument("--steps-per-day", type=int, default=288)
+    parser.add_argument("--start-time-index", type=int, default=0)
+    parser.add_argument(
+        "--start-day-of-week",
+        type=int,
+        default=0,
+        help="weekday of the first sample using Monday=0 and Sunday=6",
+    )
     parser.add_argument("--history", type=int, default=24)
     parser.add_argument("--horizon", type=int, default=12)
     parser.add_argument("--train-ratio", type=float, default=0.7)
@@ -95,6 +112,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--encoder-depth", type=int, default=2)
     parser.add_argument("--upper-depth", type=int, default=1)
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--mtca-kernels", type=integer_tuple, default=(1, 3, 5, 7, 9))
+    parser.add_argument("--transformer-heads", type=int, default=4)
+    parser.add_argument("--predictor-depth", type=int, default=1)
+    parser.add_argument("--time-embedding-dim", type=int, default=8)
+    parser.add_argument("--graph-embedding-dim", type=int, default=16)
+    parser.add_argument("--adaptive-embedding-dim", type=int, default=16)
+    parser.add_argument(
+        "--top-down",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="condition fine future latents on projected coarse future latents",
+    )
 
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
@@ -106,6 +135,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-learning-rate", type=float, default=1e-6)
     parser.add_argument("--forecast-weight", type=float, default=1.0)
     parser.add_argument("--latent-weight", type=float, default=0.25)
+    parser.add_argument("--future-latent-weight", type=float, default=0.25)
     parser.add_argument("--regularizer-weight", type=float, default=0.01)
     parser.add_argument("--detach-latent-targets", action="store_true")
 
@@ -126,6 +156,8 @@ def main() -> None:
         torch.cuda.manual_seed_all(args.seed)
 
     validate_hierarchy(args.history, args.hierarchy_windows, args.hierarchy_strides)
+    if args.architecture == "prior_hjepa":
+        validate_hierarchy(args.horizon, args.hierarchy_windows, args.hierarchy_strides)
     if len(args.latent_dims) != len(args.hierarchy_strides) + 1:
         raise ValueError("--latent-dims must contain exactly one more entry than hierarchy strides")
     if len(args.hierarchy_windows) != len(args.hierarchy_strides):
@@ -147,6 +179,11 @@ def main() -> None:
         null_value=args.null_value,
         num_workers=args.num_workers,
         seed=args.seed,
+        add_calendar_features=args.calendar_features,
+        steps_per_day=args.steps_per_day,
+        start_time_index=args.start_time_index,
+        start_day_of_week=args.start_day_of_week,
+        return_future_inputs=args.architecture == "prior_hjepa",
     )
 
     if args.adjacency:
@@ -157,21 +194,43 @@ def main() -> None:
         print("warning: no adjacency supplied; using an identity graph", flush=True)
         adjacency = torch.eye(bundle.num_nodes)
 
-    model_config = TrafficHJEPAConfig(
-        num_nodes=bundle.num_nodes,
-        input_dim=len(input_channels),
-        output_dim=1,
-        latent_dims=args.latent_dims,
-        hierarchy_strides=args.hierarchy_strides,
-        hierarchy_windows=args.hierarchy_windows,
-        encoder_depth=args.encoder_depth,
-        upper_depth=args.upper_depth,
-        forecast_horizon=args.horizon,
-        dropout=args.dropout,
-    )
+    common_model_arguments = {
+        "num_nodes": bundle.num_nodes,
+        "input_dim": len(bundle.input_channels),
+        "output_dim": 1,
+        "latent_dims": args.latent_dims,
+        "hierarchy_strides": args.hierarchy_strides,
+        "hierarchy_windows": args.hierarchy_windows,
+        "encoder_depth": args.encoder_depth,
+        "upper_depth": args.upper_depth,
+        "forecast_horizon": args.horizon,
+        "dropout": args.dropout,
+    }
+    if args.architecture == "prior_hjepa":
+        model_config = PriorTrafficHJEPAConfig(
+            **common_model_arguments,
+            value_channels=tuple(range(len(input_channels))),
+            time_of_day_channel=bundle.time_of_day_input_index,
+            day_of_week_channel=bundle.day_of_week_input_index,
+            steps_per_day=args.steps_per_day,
+            mtca_kernels=args.mtca_kernels,
+            transformer_heads=args.transformer_heads,
+            predictor_depth=args.predictor_depth,
+            time_embedding_dim=args.time_embedding_dim,
+            graph_embedding_dim=args.graph_embedding_dim,
+            adaptive_embedding_dim=args.adaptive_embedding_dim,
+            max_history=max(args.history, args.horizon),
+            max_horizon=max(args.history, args.horizon),
+            top_down=args.top_down,
+        )
+        model = PriorAwareTrafficHJEPA(model_config, adjacency)
+    else:
+        model_config = TrafficHJEPAConfig(**common_model_arguments)
+        model = TrafficHJEPA(model_config, adjacency)
     loss_config = TrafficHJEPALossConfig(
         forecast_weight=args.forecast_weight,
         latent_weight=args.latent_weight,
+        future_latent_weight=args.future_latent_weight,
         regularizer_weight=args.regularizer_weight,
         detach_latent_targets=args.detach_latent_targets,
     )
@@ -214,13 +273,13 @@ def main() -> None:
 
     device = resolve_device(args.device)
     print(
-        f"device={device} nodes={bundle.num_nodes} features={len(input_channels)} "
+        f"device={device} nodes={bundle.num_nodes} features={len(bundle.input_channels)} "
         f"samples=train:{len(bundle.train_loader.dataset)} "
         f"val:{len(bundle.val_loader.dataset)} test:{len(bundle.test_loader.dataset)}",
         flush=True,
     )
     trainer = TrafficTrainer(
-        model=TrafficHJEPA(model_config, adjacency),
+        model=model,
         objective=TrafficHJEPALoss(loss_config),
         scaler=bundle.scaler,
         target_channel=args.target_channel,

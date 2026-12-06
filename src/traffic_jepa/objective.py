@@ -37,6 +37,7 @@ def gaussian_collapse_regularizer(z: Tensor, eps: float = 1e-4) -> Tensor:
 class TrafficHJEPALossConfig:
     forecast_weight: float = 1.0
     latent_weight: float = 0.25
+    future_latent_weight: float = 0.25
     regularizer_weight: float = 0.01
     detach_latent_targets: bool = False
 
@@ -64,16 +65,37 @@ class TrafficHJEPALoss(nn.Module):
             regularizer_losses.append(gaussian_collapse_regularizer(latent))
 
         latent_loss = torch.stack(latent_losses).mean()
+        if output.future_latent_targets:
+            if len(output.future_latents) != len(output.future_latent_targets):
+                raise ValueError("future latent prediction and target levels do not match")
+            future_latent_losses = []
+            for prediction, latent_target in zip(
+                output.future_latents, output.future_latent_targets
+            ):
+                if prediction.shape != latent_target.shape:
+                    raise ValueError(
+                        "future latent prediction shape "
+                        f"{tuple(prediction.shape)} does not match target "
+                        f"{tuple(latent_target.shape)}"
+                    )
+                if self.config.detach_latent_targets:
+                    latent_target = latent_target.detach()
+                future_latent_losses.append(F.mse_loss(prediction, latent_target))
+            future_latent_loss = torch.stack(future_latent_losses).mean()
+        else:
+            future_latent_loss = forecast_loss.new_zeros(())
         regularizer_loss = torch.stack(regularizer_losses).mean()
         total = (
             self.config.forecast_weight * forecast_loss
             + self.config.latent_weight * latent_loss
+            + self.config.future_latent_weight * future_latent_loss
             + self.config.regularizer_weight * regularizer_loss
         )
         return {
             "loss": total,
             "forecast_loss": forecast_loss.detach(),
             "latent_loss": latent_loss.detach(),
+            "future_latent_loss": future_latent_loss.detach(),
             "regularizer_loss": regularizer_loss.detach(),
         }
 

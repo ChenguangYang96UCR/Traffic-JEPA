@@ -68,25 +68,27 @@ class TrafficTrainer:
         self.best_val_mae = math.inf
         self.bad_epochs = 0
 
-    def _move_batch(self, batch: tuple[Tensor, Tensor]) -> tuple[Tensor, Tensor]:
-        x, target = batch
-        return (
-            x.to(self.device, non_blocking=True),
-            target.to(self.device, non_blocking=True),
-        )
+    def _move_batch(self, batch: tuple[Tensor, ...]) -> tuple[Tensor, ...]:
+        return tuple(item.to(self.device, non_blocking=True) for item in batch)
+
+    def _forward_batch(self, batch: tuple[Tensor, ...]):
+        x, target, *optional = self._move_batch(batch)
+        kwargs = {"forecast_horizon": target.shape[1]}
+        if optional:
+            kwargs["future_inputs"] = optional[0]
+        return target, self.model(x, **kwargs)
 
     def _train_epoch(self, loader: DataLoader) -> dict[str, float]:
         self.model.train()
         totals: dict[str, float] = {}
         examples = 0
         for batch in loader:
-            x, target = self._move_batch(batch)
-            batch_size = x.shape[0]
+            batch_size = batch[0].shape[0]
             self.optimizer.zero_grad(set_to_none=True)
             with torch.autocast(
                 device_type=self.device.type, dtype=torch.float16, enabled=self.use_amp
             ):
-                output = self.model(x, forecast_horizon=target.shape[1])
+                target, output = self._forward_batch(batch)
                 losses = self.objective(output, target)
             if not torch.isfinite(losses["loss"]):
                 components = ", ".join(
@@ -115,10 +117,9 @@ class TrafficTrainer:
         loss_total = 0.0
         examples = 0
         for batch in loader:
-            x, target = self._move_batch(batch)
-            output = self.model(x, forecast_horizon=target.shape[1])
+            target, output = self._forward_batch(batch)
             losses = self.objective(output, target)
-            batch_size = x.shape[0]
+            batch_size = batch[0].shape[0]
             loss_total += float(losses["loss"]) * batch_size
             examples += batch_size
             predictions.append(output.forecast.cpu())
@@ -197,6 +198,7 @@ class TrafficTrainer:
                 f"epoch={epoch:03d} train_loss={train_metrics['loss']:.5f} "
                 f"forecast={train_metrics['forecast_loss']:.5f} "
                 f"latent={train_metrics['latent_loss']:.5f} "
+                f"future_latent={train_metrics['future_latent_loss']:.5f} "
                 f"reg={train_metrics['regularizer_loss']:.5f} "
                 f"val_mae={val_metrics['mae']:.5f} val_rmse={val_metrics['rmse']:.5f} "
                 f"lr={self.optimizer.param_groups[0]['lr']:.2e} "

@@ -147,7 +147,9 @@ def format_value(summary: dict[str, dict[str, float]], key: str) -> str:
     return f"{value['mean']:.{precision}f} ± {value['std']:.{precision}f}"
 
 
-def write_csv(path: Path, summary: dict[str, dict[str, float]]) -> None:
+def write_csv(
+    path: Path, summary: dict[str, dict[str, float]], model_name: str
+) -> None:
     keys = required_keys()
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=["model", "source", *keys])
@@ -156,14 +158,14 @@ def write_csv(path: Path, summary: dict[str, dict[str, float]]) -> None:
             writer.writerow({"model": model, "source": "reported", **values})
         writer.writerow(
             {
-                "model": "Traffic H-JEPA",
+                "model": model_name,
                 "source": "this run (mean)",
                 **{key: summary[key]["mean"] for key in keys},
             }
         )
         writer.writerow(
             {
-                "model": "Traffic H-JEPA",
+                "model": model_name,
                 "source": "this run (std)",
                 **{key: summary[key]["std"] for key in keys},
             }
@@ -174,11 +176,12 @@ def write_markdown(
     path: Path,
     runs: list[dict[str, object]],
     summary: dict[str, dict[str, float]],
+    model_name: str,
 ) -> None:
     lines = [
         "# PEMS-BAY baseline comparison",
         "",
-        "Traffic H-JEPA values are mean ± sample standard deviation across seeds. Literature ",
+        f"{model_name} values are mean ± sample standard deviation across seeds. Literature ",
         f"values are reported results from [ASTPKEFormer]({REFERENCE_URL}), not reruns in this ",
         "repository. All horizons use 5-minute PEMS-BAY intervals.",
         "",
@@ -192,7 +195,7 @@ def write_markdown(
             f"{values['mae@12']:.2f} | {values['rmse@12']:.2f} |"
         )
     lines.append(
-        "| **Traffic H-JEPA** | "
+        f"| **{model_name}** | "
         + " | ".join(
             format_value(summary, key)
             for key in ("mae@3", "rmse@3", "mae@6", "rmse@6", "mae@12", "rmse@12")
@@ -214,14 +217,14 @@ def write_markdown(
             f"{values['mape@12']:.2f}% |"
         )
     lines.append(
-        "| **Traffic H-JEPA** | "
+        f"| **{model_name}** | "
         + " | ".join(format_value(summary, key) + "%" for key in ("mape@3", "mape@6", "mape@12"))
         + " |"
     )
     lines.extend(
         [
             "",
-            "## Per-seed Traffic H-JEPA results",
+            f"## Per-seed {model_name} results",
             "",
             "| Seed | 15m MAE | 30m MAE | 60m MAE | Avg MAE | Avg RMSE | Avg MAPE |",
             "|---:|---:|---:|---:|---:|---:|---:|",
@@ -240,9 +243,12 @@ def write_markdown(
             "## Interpretation notes",
             "",
             "- Lower is better for every metric.",
-            "- Compare horizon-specific values (`@3`, `@6`, `@12`), not a 6-step average against a 12-step average.",
-            "- Reported baselines may differ in preprocessing, masking, implementation, and random seeds.",
-            "- For a strict claim, rerun selected baselines under the same data loader and metric code.",
+            "- Compare horizon-specific values (`@3`, `@6`, `@12`), not a 6-step "
+            "average against a 12-step average.",
+            "- Reported baselines may differ in preprocessing, masking, implementation, "
+            "and random seeds.",
+            "- For a strict claim, rerun selected baselines under the same data loader and "
+            "metric code.",
             "",
         ]
     )
@@ -253,6 +259,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", nargs="+", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--model-name", default="Traffic H-JEPA")
     args = parser.parse_args()
 
     runs = [load_run(path) for path in args.runs]
@@ -260,11 +267,13 @@ def main() -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with (args.output_dir / "summary.json").open("w", encoding="utf-8") as handle:
         json.dump({"runs": runs, "aggregate": summary}, handle, indent=2, sort_keys=True)
-    write_csv(args.output_dir / "baseline_comparison.csv", summary)
-    write_markdown(args.output_dir / "baseline_comparison.md", runs, summary)
+    write_csv(args.output_dir / "baseline_comparison.csv", summary, args.model_name)
+    write_markdown(
+        args.output_dir / "baseline_comparison.md", runs, summary, args.model_name
+    )
     print(f"wrote comparison reports to {args.output_dir}")
     print(
-        "Traffic H-JEPA: "
+        f"{args.model_name}: "
         f"15m MAE={format_value(summary, 'mae@3')}, "
         f"30m MAE={format_value(summary, 'mae@6')}, "
         f"60m MAE={format_value(summary, 'mae@12')}"

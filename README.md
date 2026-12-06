@@ -14,6 +14,16 @@ supervised forecasting head to predict future traffic speed or flow.
 - Latent prediction loss, supervised Huber loss, and lightweight collapse regularization
 - A synthetic traffic-diffusion smoke-training script
 
+The opt-in `prior_hjepa` architecture adds the traffic-specific components needed for a stronger
+hierarchical experiment:
+
+- ASTPKEFormer-inspired multi-scale temporal-channel alignment (MTCA)
+- time-of-day, day-of-week, forward-graph, backward-graph, and adaptive embeddings
+- factorized temporal and spatial Transformer attention
+- direct future-latent prediction at every hierarchy level
+- gated top-down conditioning from coarse future latents to fine future latents
+- future latent targets used only by the loss; the prediction path receives history only
+
 > `gaussian_collapse_regularizer` is an inexpensive SIGReg surrogate intended for early
 > experiments. It constrains the mean, variance, and covariance of the embeddings; it is not an
 > exact implementation of the sketched normality test used by the original H-JEPA paper.
@@ -175,6 +185,23 @@ Important variables include `DATA_PATH`, `ADJ_PATH`, `OUTPUT_ROOT`, `SEEDS`, `DE
 `AMP`, `EPOCHS`, `BATCH_SIZE`, `NUM_WORKERS`, and `PYTHON_BIN`. The final `comparison/` directory
 contains `summary.json`, `baseline_comparison.csv`, and `baseline_comparison.md`. Literature values
 in the report are labeled as reported results rather than local reruns.
+
+### Prior-aware hierarchical pipeline
+
+Run the ASTPKE-inspired, top-down Traffic H-JEPA variant in a separate output directory:
+
+```bash
+mkdir -p runs/pems_bay_prior_hjepa
+nohup bash scripts/run_pems_bay_prior_hjepa.sh \
+  > runs/pems_bay_prior_hjepa/pipeline.log 2>&1 &
+tail -f runs/pems_bay_prior_hjepa/pipeline.log
+```
+
+This pipeline appends categorical calendar features without normalizing them. PEMS-BAY begins on
+Sunday, so it uses `--start-day-of-week 6` with Monday equal to zero. Its default batch size is 8
+because spatial self-attention is substantially more memory intensive than the baseline graph
+mixing block. Override `BATCH_SIZE`, `GPU_ID`, `EPOCHS`, and the other environment variables in the
+same way as the baseline pipeline.
 
 ## Recommended research path
 

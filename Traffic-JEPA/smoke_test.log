@@ -1,8 +1,0 @@
-nohup: ignoring input
-/home/ADS/cyang314/miniconda3/envs/t-jepa/lib/python3.11/site-packages/torch/cuda/__init__.py:241: UserWarning: CUDA initialization: The NVIDIA driver on your system is too old (found version 12060). Please update your GPU driver by downloading and installing a new version from the URL: http://www.nvidia.com/Download/index.aspx Alternatively, go to: https://pytorch.org to install a PyTorch version that has been compiled with your version of the CUDA driver. (Triggered internally at /__w/pytorch/pytorch/c10/cuda/CUDAFunctions.cpp:119.)
-  return torch._C._cuda_getDeviceCount() > 0
-step=001 loss=0.1603 forecast=0.0984 latent=0.1840
-step=005 loss=0.0379 forecast=0.0139 latent=0.0217
-step=010 loss=0.0309 forecast=0.0092 latent=0.0125
-step=015 loss=0.0235 forecast=0.0027 latent=0.0094
-step=020 loss=0.0223 forecast=0.0022 latent=0.0067
