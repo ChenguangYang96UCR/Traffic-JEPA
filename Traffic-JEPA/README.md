@@ -142,6 +142,40 @@ python scripts/train.py [same arguments] --epochs 150 --resume auto
 The test set is evaluated only after training stops, using `best.pt`. Validation and test metrics
 are inverse-transformed to the original traffic units.
 
+### Mixed-precision safety
+
+The masked forecasting reduction and collapse regularizer always run in FP32, even when `--amp` is
+enabled. Large traffic batches can contain hundreds of thousands of node embeddings; accumulating
+their covariance in FP16 can overflow before normalization. Training now fails immediately with a
+component-wise diagnostic if a non-finite loss is detected, instead of allowing AMP to skip every
+optimizer step silently.
+
+## PEMS-BAY paper-comparison pipeline
+
+Run the standard 12-step PEMS-BAY experiment for seeds 42, 43, and 44, then aggregate the
+15/30/60-minute metrics and generate literature-baseline comparison reports:
+
+```bash
+mkdir -p runs/pems_bay_h12_p12_hjepa
+nohup bash scripts/run_pems_bay_pipeline.sh \
+  > runs/pems_bay_h12_p12_hjepa/pipeline.log 2>&1 &
+tail -f runs/pems_bay_h12_p12_hjepa/pipeline.log
+```
+
+The pipeline runs one seed at a time on one GPU. Existing `last.pt` files are resumed; runs with an
+existing `test_metrics.json` are skipped. Override settings with environment variables:
+
+```bash
+GPU_ID=1 EPOCHS=150 BATCH_SIZE=64 NUM_WORKERS=8 \
+  OUTPUT_ROOT=runs/pems_bay_experiment_2 \
+  bash scripts/run_pems_bay_pipeline.sh
+```
+
+Important variables include `DATA_PATH`, `ADJ_PATH`, `OUTPUT_ROOT`, `SEEDS`, `DEVICE`, `GPU_ID`,
+`AMP`, `EPOCHS`, `BATCH_SIZE`, `NUM_WORKERS`, and `PYTHON_BIN`. The final `comparison/` directory
+contains `summary.json`, `baseline_comparison.csv`, and `baseline_comparison.md`. Literature values
+in the report are labeled as reported results rather than local reruns.
+
 ## Recommended research path
 
 1. Add a METR-LA data loader, masked MAE, and the standard evaluation protocol.
@@ -150,16 +184,3 @@ are inverse-transformed to the original traffic units.
 3. Add exact SIGReg, EMA/stop-gradient ablations, and conditioning on known future covariates.
 4. Extend the experiments to PEMS-BAY, PEMS04/08, and LargeST.
 
-```bash
-python -u scripts/train.py \
-  --data data/PEMS-BAY/traffic.npz \
-  --adjacency data/PEMS-BAY/adjacency.npy \
-  --input-channels 0 \
-  --target-channel 0 \
-  --null-value 0 \
-  --history 12 \
-  --horizon 6 \
-  --output-dir runs/pems_bay \
-  --device cuda \
-  --amp
-```
